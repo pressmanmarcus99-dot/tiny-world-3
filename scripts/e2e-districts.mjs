@@ -1,0 +1,81 @@
+// Every city has a district of streets and homes; buy one, walk in, walk out.  npm run e2e:districts
+import { chromium } from 'playwright-core';
+import { spawn } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const outDir = resolve(process.env.E2E_OUT ?? join(root, 'e2e-out'));
+await mkdir(outDir, { recursive: true });
+const port = process.env.E2E_PORT ?? '8131';
+const server = spawn(process.execPath, [join(root, 'scripts/dev.mjs')], { env: { ...process.env, PORT: port }, stdio: 'ignore' });
+const url = `http://localhost:${port}/`;
+for (let i = 0; i < 80; i++) { try { if ((await fetch(url)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 120)); }
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+const errs = [];
+page.on('pageerror', (e) => errs.push(e.message));
+const sleep = (ms) => page.waitForTimeout(ms);
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
+const W = (fn, arg) => page.evaluate(fn, arg);
+await page.goto(url + '?localworld');
+await page.waitForFunction(() => window.__f1 && window.__f1.watch.active);
+await sleep(800);
+const setHour = (h) => W((h) => { const w = window.__f1.watch; const DAY = 24 * 60000; w.world.clockOffset = ((h * 60000 - (Date.now() % DAY)) + DAY) % DAY; }, h);
+const visit = async (id, x, y, yaw) => {
+  await W(([id, x, y, yaw]) => { const w = window.__f1.watch; w.wallet.data.money = 900000; w.wallet.data.travel.where = id; w.enterAway(); w.walker.x = x; w.walker.y = y; w.walker.yaw = yaw; }, [id, x, y, yaw]);
+  await sleep(900);
+};
+await setHour(12);
+// a suburban city: stand on the avenue looking up it
+await visit('velden', 0, 62, Math.PI / 2);
+await page.screenshot({ path: join(outDir, 'district-suburban.png') });
+// walk to the first house's door and use it
+await W(() => { const w = window.__f1.watch; const sp = w.scape.spots.find((s) => s.id === 'lot:0'); w.walker.x = sp.x; w.walker.y = sp.y; w.walker.yaw = sp.yaw; });
+await sleep(300);
+const prompt = await W(() => window.__f1.watch.prompt);
+ok(/house 1/.test(prompt ?? ''), 'prompt offers the house: ' + prompt);
+await W(() => window.__f1.watch.interactAway());
+await sleep(300);
+const panel = await W(() => ({ kind: window.__f1.watch.ui.panelKind, open: window.__f1.watch.ui.panelOpen }));
+ok(panel.open && panel.kind === 'lot:0', 'the house panel opens: ' + JSON.stringify(panel));
+await page.screenshot({ path: join(outDir, 'district-panel.png') });
+const before = await W(() => window.__f1.watch.wallet.data.props.length);
+await W(() => { const b = [...document.querySelectorAll('#w-panel button, .w-panel button')].find((x) => /BUY THIS/.test(x.textContent)); b?.click(); });
+await sleep(300);
+const bought = await W(() => { const p = window.__f1.watch.wallet.data.props; return { n: p.length, city: p[p.length - 1]?.city, name: p[p.length - 1]?.name }; });
+ok(bought.n === before + 1 && bought.city?.id === 'velden', 'bought a home in the city: ' + JSON.stringify(bought));
+await W(() => { const b = [...document.querySelectorAll('#w-panel button, .w-panel button')].find((x) => /GO INSIDE/.test(x.textContent)); b?.click(); });
+await sleep(600);
+const inside = await W(() => ({ state: window.__f1.watch.state, here: window.__f1.watch.wallet.here.name }));
+ok(inside.state === 'home' && /Velden/.test(inside.here), 'inside your new home: ' + JSON.stringify(inside));
+await page.screenshot({ path: join(outDir, 'district-inside.png') });
+await W(() => window.__f1.watch.leaveHome());
+await sleep(700);
+const out = await W(() => { const w = window.__f1.watch; const sp = w.scape.spots.find((s) => s.id === 'lot:0'); return { state: w.state, where: w.wallet.data.travel.where, d: Math.hypot(w.walker.x - sp.x, w.walker.y - sp.y) }; });
+ok(out.state === 'away' && out.where === 'velden' && out.d < 3, 'back on the street at the door: ' + JSON.stringify(out));
+await page.screenshot({ path: join(outDir, 'district-back-out.png') });
+// night
+await setHour(22);
+await W(() => { const w = window.__f1.watch; const sp = w.scape.spots.find((s) => s.id === 'lot:2'); w.walker.x = sp.x - 6; w.walker.y = sp.y - 8; w.walker.yaw = Math.PI / 2; });
+await sleep(900);
+await page.screenshot({ path: join(outDir, 'district-night.png') });
+// an urban city
+await setHour(12);
+const urbanId = await W(() => window.__f1.watch.devCities().find((c) => c.style === 'urban').id);
+console.log('urban city in this browser:', urbanId);
+await visit(urbanId, 0, 85, Math.PI / 2);
+await page.screenshot({ path: join(outDir, 'district-urban.png') });
+await W(() => { const w = window.__f1.watch; const sp = w.scape.spots.find((s) => s.id === 'lot:0'); w.walker.x = sp.x; w.walker.y = sp.y; w.walker.yaw = sp.yaw; });
+await sleep(200);
+await W(() => window.__f1.watch.interactAway());
+await sleep(300);
+const tower = await W(() => [...document.querySelectorAll('#w-panel button, .w-panel button')].map((b) => b.textContent));
+ok(tower.some((t) => /BUY A .*FLAT/.test(t)) && tower.some((t) => /LOFT/.test(t)) && tower.some((t) => /PENTHOUSE/.test(t)), 'tower sells flats, lofts and penthouses: ' + JSON.stringify(tower));
+await page.screenshot({ path: join(outDir, 'district-tower-panel.png') });
+ok(errs.length === 0, 'no page errors: ' + errs.join(' | '));
+console.log(`districts e2e: ${pass} passed, ${fail} failed`);
+await browser.close();
+server.kill();
+process.exit(fail ? 1 : 0);

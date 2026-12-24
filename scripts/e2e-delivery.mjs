@@ -1,0 +1,74 @@
+// Delivery app: buy a home, order food on the phone, the courier cooks -> rides -> knocks, you collect it at the door.  npm run e2e:delivery
+import { chromium } from 'playwright-core';
+import { spawn } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const outDir = resolve(process.env.E2E_OUT ?? join(root, 'e2e-out'));
+await mkdir(outDir, { recursive: true });
+const port = process.env.E2E_PORT ?? '8114';
+const server = spawn(process.execPath, [join(root, 'scripts/dev.mjs')], { env: { ...process.env, PORT: port }, stdio: 'ignore' });
+const url = `http://localhost:${port}/`;
+for (let i = 0; i < 80; i++) { try { if ((await fetch(url)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 120)); }
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+const errs = [];
+page.on('pageerror', (e) => errs.push(e.message));
+const sleep = (ms) => page.waitForTimeout(ms);
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
+const W = (fn, arg) => page.evaluate(fn, arg);
+await page.goto(url + '?localworld');
+await page.evaluate(() => localStorage.clear());
+await page.reload();
+await page.waitForFunction(() => window.__f1 && window.__f1.watch.active);
+await sleep(500);
+const setHour = (h) => W((h) => { const w = window.__f1.watch; const DAY = 24 * 60000; w.world.clockOffset = h * 60000 - (Date.now() % DAY); }, h);
+await setHour(12.5);
+await W(() => { const w = window.__f1.watch; w.wallet.data.money = 5000; });
+// without a home the app refuses
+let msg = await W(() => window.__f1.watch.placeDelivery(window.__f1.watch.restaurants0 ?? 'burger', ['x'], 0));
+ok(/home/i.test(msg), 'no home: ' + msg);
+await W(() => { window.__f1.watch.wallet.buyProperty('studio'); });
+await sleep(800);
+// the world server hands out addresses to signed-in players; here give the new home a real lot address
+await W(() => { const w = window.__f1.watch; if (!w.world.lots.length) w.world.lots = [{ lot: 0, address: '1 Test Street', owner: 'me', name: 'Home', typeId: 'studio' }]; w.world.homeAddrs[w.wallet.data.residence] = w.world.lots[0].address; });
+const home = await W(() => { const h = window.__f1.watch.homeDoor(); return h && { x: h.door.x, y: h.door.y, label: h.label }; });
+ok(!!home, 'has a home door: ' + JSON.stringify(home));
+const pick = await W(() => { const m = window.__f1.watch.deliverModel(); const p = m.places.find((p) => p.open && p.offers.length); return p && { bid: p.bid, id: p.offers[0].id, price: p.offers[0].price }; });
+ok(!!pick, 'an open restaurant is listed');
+const m0 = await W(() => window.__f1.watch.wallet.money);
+msg = await W((p) => window.__f1.watch.placeDelivery(p.bid, [p.id], 15), pick);
+console.log('MSG', msg, JSON.stringify(home), JSON.stringify(pick));
+ok(/Ordered/.test(msg), 'order placed: ' + msg);
+const m1 = await W(() => window.__f1.watch.wallet.money);
+ok(m0 - m1 > pick.price, `charged more than the item (fee+tip): ${m0 - m1}`);
+let st = await W(() => window.__f1.watch.deliverModel().orders.map((o) => o.stage));
+ok(st[0] === 'cooking', 'stage cooking: ' + st);
+// skip time: advance the game clock offset so it is on the way, then arrived
+const shiftClock = (ms) => W((ms) => { window.__f1.watch.world.clockOffset += ms; }, ms);
+const o = await W(() => { const d = window.__f1.watch.wallet.data.deliveries[0]; return { pick: d.pickupAt - window.__f1.watch.clockNow(), arr: d.arriveAt - window.__f1.watch.clockNow() }; });
+await shiftClock(o.pick + 500);
+st = await W(() => window.__f1.watch.deliverModel().orders.map((o) => o.stage));
+ok(st[0] === 'ontheway', 'stage on the way: ' + st);
+await shiftClock(o.arr - o.pick - 3000);
+// stand outside the home and watch the courier walk up
+await W(([h]) => { const w = window.__f1.watch; w.devGoto && 0; w.state = 'town'; w.walker.x = h.x; w.walker.y = h.y - 3; }, [home]);
+await sleep(1200);
+await page.screenshot({ path: join(outDir, 'delivery-approach.png') });
+await sleep(3500);
+st = await W(() => window.__f1.watch.deliverModel().orders.map((o) => o.stage));
+ok(st[0] === 'arrived', 'stage arrived: ' + st);
+await sleep(300);
+await page.screenshot({ path: join(outDir, 'delivery-door.png') });
+const hungerBefore = await W(() => window.__f1.watch.wallet.data.hunger);
+await W(([h]) => { const w = window.__f1.watch; w.walker.x = h.x; w.walker.y = h.y; }, [home]);
+await sleep(200);
+await page.keyboard.press('KeyE'); await sleep(300);
+const left = await W(() => window.__f1.watch.wallet.data.deliveries.length);
+ok(left === 0, 'collected at the door: ' + left);
+ok(errs.length === 0, 'no page errors ' + errs.join('|'));
+console.log(`delivery e2e: ${pass} pass, ${fail} fail`);
+await browser.close(); server.kill();
+process.exit(fail ? 1 : 0);
