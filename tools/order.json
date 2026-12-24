@@ -1,0 +1,35 @@
+{
+ "sim": [
+  "util.js",
+  "config.js",
+  "terrain.js",
+  "physics.js",
+  "world.js",
+  "pois.js",
+  "skill.js",
+  "progress.js",
+  "team.js",
+  "inventory.js",
+  "loot.js",
+  "weapons.js",
+  "player.js",
+  "powers.js",
+  "storm.js",
+  "bots.js",
+  "botbuild.js",
+  "stage.js",
+  "build.js",
+  "game.js",
+  "net.js"
+ ],
+ "browser": [
+  "input.js",
+  "pad.js",
+  "camera.js",
+  "audio.js",
+  "render.js",
+  "hud.js",
+  "netclient.js",
+  "main.js"
+ ]
+}

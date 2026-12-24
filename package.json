@@ -1,0 +1,14 @@
+{
+  "name": "br-game",
+  "version": "0.1.0",
+  "description": "3D third-person battle royale (Three.js, runs offline, deployable to Google Apps Script)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build": "node tools/build.js",
+    "test": "node tools/run_tests.js",
+    "gas": "node tools/build_gas.js",
+    "lan": "node server.js --lan"
+  },
+  "license": "MIT"
+}
